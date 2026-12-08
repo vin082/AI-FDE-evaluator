@@ -336,3 +336,56 @@ async def test_scorecard_markdown_export_and_pii_retention_purge() -> None:
             assert len(test_repo.list_sessions()) == 0
         finally:
             test_repo.close()
+
+
+def test_admin_resume_upload_docx_and_rejects_invalid_types() -> None:
+    import io
+    from docx import Document
+
+    buf = io.BytesIO()
+    doc = Document()
+    doc.add_paragraph("Principal AI Engineer — Experience Summary")
+    table = doc.add_table(rows=1, cols=2)
+    table.cell(0, 0).text = "RAG Platform"
+    table.cell(0, 1).text = "Built hybrid RAG search pipeline on Cloud Run with Gemini and pgvector."
+    doc.save(buf)
+    docx_bytes = buf.getvalue()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        test_repo = SessionRepository(database_url=f"sqlite:///{tmp}/upload.db")
+        test_artifacts = ArtifactStore(bucket_name="", local_dir=f"{tmp}/artifacts")
+        prev_repo = bff_module.repo
+        prev_artifacts = bff_module.artifacts
+        try:
+            bff_module.repo = test_repo
+            bff_module.artifacts = test_artifacts
+            client = TestClient(bff_module.app)
+
+            bad = client.post(
+                "/api/v1/admin/interviews/upload",
+                data={"full_name": "Bad File", "email": "bad@example.com"},
+                files={"resume_file": ("malware.exe", b"MZ...", "application/octet-stream")},
+            )
+            assert bad.status_code == 400
+
+            ok = client.post(
+                "/api/v1/admin/interviews/upload",
+                data={"full_name": "Docx Candidate", "email": "docx@example.com"},
+                files={
+                    "resume_file": (
+                        "candidate_cv.docx",
+                        docx_bytes,
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    )
+                },
+            )
+            assert ok.status_code == 200
+            payload = ok.json()
+            assert payload["resume_uri"].endswith("candidate_cv.docx")
+            assert len(payload["dossier"]["projects"]) >= 1
+            admin_html = client.get("/admin").text
+            assert 'accept=".pdf,.docx"' in admin_html
+        finally:
+            test_repo.close()
+            bff_module.repo = prev_repo
+            bff_module.artifacts = prev_artifacts

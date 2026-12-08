@@ -27,6 +27,16 @@
           <h3>Invite Candidate & Ingest Resume</h3>
           <input id="candName" placeholder="Candidate Full Name" />
           <input id="candEmail" placeholder="candidate@email.com" />
+          <label style="font-size:13px; color:var(--muted); display:block; margin-top:4px;">
+            Upload Resume (.pdf or .docx)
+          </label>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <input id="resumeFile" type="file" accept=".pdf,.docx" style="margin:6px 0;" />
+            <button type="button" onclick="clearResumeFile()" style="background:#334155; color:var(--text); white-space:nowrap;">Clear</button>
+          </div>
+          <label style="font-size:13px; color:var(--muted); display:block; margin-top:6px;">
+            Or Paste Resume Text
+          </label>
           <textarea id="resumeText" rows="6" placeholder="Paste resume text (projects, architectures, metrics)..."></textarea>
           <button id="inviteBtn" onclick="createInvite()">Generate Experience-Grounded Interview Link</button>
           <div id="inviteResult" style="margin-top:12px;"></div>
@@ -64,21 +74,56 @@
 
     let isCreatingInvite = false;
 
+    function clearResumeFile() {
+      document.getElementById("resumeFile").value = "";
+    }
+
     async function createInvite() {
       if (isCreatingInvite) return;
       const full_name = document.getElementById("candName").value.trim();
       const email = document.getElementById("candEmail").value.trim();
+      const fileInput = document.getElementById("resumeFile");
+      const file = fileInput.files && fileInput.files[0];
       const resume_text = document.getElementById("resumeText").value.trim();
+
+      if (!full_name || !email) {
+        alert("Please enter both Candidate Full Name and Email.");
+        return;
+      }
+      if (!file && !resume_text) {
+        alert("Please upload a .pdf / .docx resume file or paste resume text.");
+        return;
+      }
+      if (file) {
+        const lowerName = file.name.toLowerCase();
+        if (!lowerName.endsWith(".pdf") && !lowerName.endsWith(".docx")) {
+          alert("Unsupported file type. Only .pdf and .docx resumes are accepted.");
+          return;
+        }
+      }
+
       const btn = document.getElementById("inviteBtn");
       isCreatingInvite = true;
       btn.disabled = true;
       btn.textContent = "Analyzing Resume & Generating Link...";
       try {
-        const resp = await fetch("/api/v1/admin/interviews", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ full_name, email, resume_text }),
-        });
+        let resp;
+        if (file) {
+          const formData = new FormData();
+          formData.append("full_name", full_name);
+          formData.append("email", email);
+          formData.append("resume_file", file);
+          resp = await fetch("/api/v1/admin/interviews/upload", {
+            method: "POST",
+            body: formData,
+          });
+        } else {
+          resp = await fetch("/api/v1/admin/interviews", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ full_name, email, resume_text }),
+          });
+        }
         const data = await resp.json();
         if (!resp.ok) {
           alert(data.detail || "Failed to create invite");
@@ -87,6 +132,7 @@
         document.getElementById("inviteResult").innerHTML = `
           <p>Invite Ready: <a style="color:#38bdf8;" target="_blank" href="${data.interview_url}">Open Candidate Chat</a></p>
         `;
+        clearResumeFile();
         refreshPipeline();
         loadDetail(data.session_id);
       } finally {

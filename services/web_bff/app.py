@@ -244,6 +244,10 @@ async def create_interview_json(
     )
 
 
+ALLOWED_RESUME_EXTENSIONS = {".pdf", ".docx"}
+MAX_RESUME_BYTES = 10 * 1024 * 1024  # 10 MB
+
+
 @app.post("/api/v1/admin/interviews/upload")
 async def create_interview_upload(
     full_name: str = Form(...),
@@ -252,13 +256,25 @@ async def create_interview_upload(
     resume_file: UploadFile = File(...),
     staff_email: str = Depends(verify_staff_identity),
 ) -> dict[str, Any]:
+    filename = resume_file.filename or ""
+    ext = Path(filename).suffix.lower()
+    if ext not in ALLOWED_RESUME_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported file type. Please upload a .pdf or .docx resume.",
+        )
     raw_bytes = await resume_file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded resume file is empty.")
+    if len(raw_bytes) > MAX_RESUME_BYTES:
+        raise HTTPException(status_code=400, detail="Resume file exceeds 10 MB limit.")
+
     return await _provision_interview(
         full_name=full_name,
         email=email,
         external_ats_id=external_ats_id,
         resume_bytes=raw_bytes,
-        filename=resume_file.filename or "resume.txt",
+        filename=Path(filename).name,
         created_by=staff_email,
     )
 
@@ -271,13 +287,23 @@ async def _provision_interview(
     filename: str,
     created_by: str,
 ) -> dict[str, Any]:
+    try:
+        resume_text = extract_resume_text(resume_bytes, filename)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if not resume_text.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Could not extract readable text from resume. If it is a scanned PDF, please paste the text instead.",
+        )
+
     candidate_id, session_id = repo.create_candidate_and_session(
         full_name=full_name,
         email=email,
         external_ats_id=external_ats_id,
     )
     resume_uri = artifacts.save_bytes(f"resumes/{candidate_id}/{filename}", resume_bytes)
-    resume_text = extract_resume_text(resume_bytes, filename)
 
     if config.INGESTION_URL:
         async with httpx.AsyncClient(timeout=120.0) as client:
