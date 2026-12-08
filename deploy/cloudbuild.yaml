@@ -1,0 +1,115 @@
+# Cloud Build CI/CD Pipeline: Test -> Agent Eval Gate -> Artifact Registry -> Cloud Run
+substitutions:
+  _REGION: us-central1
+  _AR_REPO: fde-assistant
+  _ENV: staging
+
+steps:
+  - name: "python:3.12-slim"
+    id: "unit-tests-and-golden-evals"
+    entrypoint: "bash"
+    args:
+      - "-c"
+      - |
+        pip install -r requirements.txt
+        pytest -q
+        python evals/run_evals.py
+
+  - name: "gcr.io/cloud-builders/docker"
+    id: "build-web-bff"
+    args:
+      - "build"
+      - "--build-arg"
+      - "SERVICE_APP=services.web_bff.app:app"
+      - "-t"
+      - "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/web-bff:${SHORT_SHA}"
+      - "."
+
+  - name: "gcr.io/cloud-builders/docker"
+    id: "build-orchestrator"
+    args:
+      - "build"
+      - "--build-arg"
+      - "SERVICE_APP=services.orchestrator.app:app"
+      - "-t"
+      - "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/orchestrator-service:${SHORT_SHA}"
+      - "."
+
+  - name: "gcr.io/cloud-builders/docker"
+    id: "build-ingestion"
+    args:
+      - "build"
+      - "--build-arg"
+      - "SERVICE_APP=services.ingestion.app:app"
+      - "-t"
+      - "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/ingestion-service:${SHORT_SHA}"
+      - "."
+
+  - name: "gcr.io/cloud-builders/docker"
+    id: "build-evaluator"
+    args:
+      - "build"
+      - "--build-arg"
+      - "SERVICE_APP=services.evaluator.app:app"
+      - "-t"
+      - "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/evaluator-service:${SHORT_SHA}"
+      - "."
+
+  - name: "gcr.io/cloud-builders/docker"
+    id: "push-images"
+    entrypoint: "bash"
+    args:
+      - "-c"
+      - |
+        for svc in web-bff orchestrator-service ingestion-service evaluator-service; do
+          docker push "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${svc}:${SHORT_SHA}"
+        done
+
+  - name: "gcr.io/google.com/cloudsdktool/cloud-sdk"
+    id: "deploy-cloud-run-services"
+    entrypoint: "bash"
+    args:
+      - "-c"
+      - |
+        set -e
+
+        gcloud run deploy orchestrator-service \
+          --image="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/orchestrator-service:${SHORT_SHA}" \
+          --region="${_REGION}" \
+          --ingress=internal \
+          --no-allow-unauthenticated \
+          --set-secrets="JWT_SECRET=candidate-jwt-signing-key:latest,DATABASE_URL=cloudsql-app-dsn:latest" \
+          --set-env-vars="PROJECT_ID=${PROJECT_ID},LOCATION=global,USE_MOCK_LLM=false,GUARDRAIL_PROVIDER=model_armor"
+
+        gcloud run deploy ingestion-service \
+          --image="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/ingestion-service:${SHORT_SHA}" \
+          --region="${_REGION}" \
+          --ingress=internal \
+          --no-allow-unauthenticated \
+          --set-secrets="DATABASE_URL=cloudsql-app-dsn:latest" \
+          --set-env-vars="PROJECT_ID=${PROJECT_ID},LOCATION=global,USE_MOCK_LLM=false"
+
+        gcloud run deploy evaluator-service \
+          --image="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/evaluator-service:${SHORT_SHA}" \
+          --region="${_REGION}" \
+          --ingress=internal \
+          --no-allow-unauthenticated \
+          --set-secrets="DATABASE_URL=cloudsql-app-dsn:latest" \
+          --set-env-vars="PROJECT_ID=${PROJECT_ID},LOCATION=global,USE_MOCK_LLM=false"
+
+        ORCH_URL=$(gcloud run services describe orchestrator-service --region="${_REGION}" --format="value(status.url)")
+        INGEST_URL=$(gcloud run services describe ingestion-service --region="${_REGION}" --format="value(status.url)")
+        EVAL_URL=$(gcloud run services describe evaluator-service --region="${_REGION}" --format="value(status.url)")
+
+        gcloud run deploy web-bff \
+          --image="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/web-bff:${SHORT_SHA}" \
+          --region="${_REGION}" \
+          --ingress=internal-and-cloud-load-balancing \
+          --set-secrets="JWT_SECRET=candidate-jwt-signing-key:latest,DATABASE_URL=cloudsql-app-dsn:latest" \
+          --set-env-vars="PROJECT_ID=${PROJECT_ID},LOCATION=global,USE_MOCK_LLM=false,ADMIN_BYPASS_DEV_AUTH=false,ORCHESTRATOR_URL=${ORCH_URL},INGESTION_URL=${INGEST_URL},EVALUATOR_URL=${EVAL_URL}"
+
+images:
+  - "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/web-bff:${SHORT_SHA}"
+  - "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/orchestrator-service:${SHORT_SHA}"
+  - "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/ingestion-service:${SHORT_SHA}"
+  - "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/evaluator-service:${SHORT_SHA}"

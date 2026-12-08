@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI FDE Hiring Console</title>
+  <style>
+    :root { --bg: #0f172a; --card: #1e293b; --accent: #38bdf8; --text: #f1f5f9; --muted: #94a3b8; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+    .container { max-width: 1120px; margin: 0 auto; padding: 24px 16px; }
+    .grid { display: grid; grid-template-columns: 1fr 1.4fr; gap: 20px; }
+    .card { background: var(--card); border: 1px solid #334155; border-radius: 12px; padding: 18px; margin-bottom: 16px; }
+    input, textarea, select { width: 100%; box-sizing: border-box; background: #0b1220; color: var(--text); border: 1px solid #334155; border-radius: 8px; padding: 10px; margin: 6px 0 12px; }
+    button { background: var(--accent); color: #0f172a; border: none; border-radius: 8px; padding: 10px 14px; font-weight: 600; cursor: pointer; }
+    .item { padding: 10px; border-bottom: 1px solid #334155; cursor: pointer; }
+    .item:hover { background: #33415555; }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; background: #0ea5e922; color: var(--accent); }
+    pre { white-space: pre-wrap; background: #0b1220; padding: 12px; border-radius: 8px; font-size: 13px; overflow-x: auto; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>AI FDE Hiring Manager & Recruiter Console</h1>
+    <div class="grid">
+      <div>
+        <div class="card">
+          <h3>Invite Candidate & Ingest Resume</h3>
+          <input id="candName" placeholder="Candidate Full Name" />
+          <input id="candEmail" placeholder="candidate@email.com" />
+          <textarea id="resumeText" rows="6" placeholder="Paste resume text (projects, architectures, metrics)..."></textarea>
+          <button id="inviteBtn" onclick="createInvite()">Generate Experience-Grounded Interview Link</button>
+          <div id="inviteResult" style="margin-top:12px;"></div>
+        </div>
+        <div class="card">
+          <h3>Interview Pipeline</h3>
+          <div id="pipelineList">Loading...</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Candidate Dossier, Transcript & Scorecard</h3>
+        <div id="detailPane">Select an interview session from the pipeline.</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    async function refreshPipeline() {
+      const resp = await fetch("/api/v1/admin/interviews");
+      const data = await resp.json();
+      const el = document.getElementById("pipelineList");
+      if (!data.interviews.length) {
+        el.innerHTML = "<p>No interviews yet.</p>";
+        return;
+      }
+      el.innerHTML = data.interviews.map(i => `
+        <div class="item" onclick="loadDetail('${i.session_id}')">
+          <strong>${i.candidate_name}</strong>
+          <span class="pill">${i.status}</span>
+          ${i.recommendation ? `<span class="pill">${i.recommendation} (${i.overall_score})</span>` : ""}
+        </div>
+      `).join("");
+    }
+
+    let isCreatingInvite = false;
+
+    async function createInvite() {
+      if (isCreatingInvite) return;
+      const full_name = document.getElementById("candName").value.trim();
+      const email = document.getElementById("candEmail").value.trim();
+      const resume_text = document.getElementById("resumeText").value.trim();
+      const btn = document.getElementById("inviteBtn");
+      isCreatingInvite = true;
+      btn.disabled = true;
+      btn.textContent = "Analyzing Resume & Generating Link...";
+      try {
+        const resp = await fetch("/api/v1/admin/interviews", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ full_name, email, resume_text }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          alert(data.detail || "Failed to create invite");
+          return;
+        }
+        document.getElementById("inviteResult").innerHTML = `
+          <p>Invite Ready: <a style="color:#38bdf8;" target="_blank" href="${data.interview_url}">Open Candidate Chat</a></p>
+        `;
+        refreshPipeline();
+        loadDetail(data.session_id);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Generate Experience-Grounded Interview Link";
+        isCreatingInvite = false;
+      }
+    }
+
+    async function loadDetail(sessionId) {
+      const resp = await fetch(`/api/v1/admin/interviews/${sessionId}`);
+      const data = await resp.json();
+      const sc = data.scorecard;
+      const scHtml = sc ? `
+        <h4>Scorecard: ${sc.recommendation} (${sc.overall_score}/4.0)</h4>
+        ${sc.integrity_advisories.length ? `<p style="color:#fbbf24;">Advisories: ${sc.integrity_advisories.join(" | ")}</p>` : ""}
+        ${sc.competencies.map(c => `
+          <div style="margin-bottom:10px; padding:8px; border:1px solid #334155; border-radius:8px;">
+            <strong>${c.competency_name}</strong> — ${c.rating}/4 (conf ${c.confidence})
+            <div style="font-size:13px; color:#cbd5e1;">${c.rationale}</div>
+            ${c.evidence.map(e => `<div style="font-size:12px; color:#38bdf8;">Turn ${e.turn_index} [${e.verified ? "VERIFIED" : "UNVERIFIED"}]: "${e.quote}"</div>`).join("")}
+          </div>
+        `).join("")}
+      ` : `<button onclick="scoreNow('${sessionId}')">Run Evaluator Now</button>`;
+
+      document.getElementById("detailPane").innerHTML = `
+        <p><strong>${data.session.candidate_name}</strong> · Status: <span class="pill">${data.session.status}</span></p>
+        ${scHtml}
+        <h4>Extracted Experience Dossier</h4>
+        <pre>${JSON.stringify(data.dossier, null, 2)}</pre>
+        <h4>Transcript</h4>
+        <pre>${data.session.turns.map(t => `[Turn ${t.turn_index} | ${t.speaker}] ${t.message_text}`).join("\n\n")}</pre>
+      `;
+    }
+
+    async function scoreNow(sessionId) {
+      await fetch(`/api/v1/admin/interviews/${sessionId}/score`, { method: "POST" });
+      loadDetail(sessionId);
+      refreshPipeline();
+    }
+
+    document.addEventListener("DOMContentLoaded", refreshPipeline);
+  </script>
+</body>
+</html>

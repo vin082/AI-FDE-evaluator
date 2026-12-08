@@ -1,0 +1,33 @@
+# Environments & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*credentials*.json
+*service-account*.json
+
+# Python / Virtual Environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Local databases & runtime artifacts
+*.db
+*.sqlite
+*.sqlite3
+local_artifacts/
+
+# Terraform state & vars
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+
+# OS / Editor
+.DS_Store
+Thumbs.db

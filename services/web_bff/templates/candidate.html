@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI FDE Technical Interview</title>
+  <style>
+    :root { --bg: #0f172a; --card: #1e293b; --accent: #38bdf8; --text: #f1f5f9; --muted: #94a3b8; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+    .wrap { max-width: 860px; margin: 0 auto; padding: 24px 16px; display: flex; flex-direction: column; min-height: 94vh; }
+    header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #334155; padding-bottom: 12px; margin-bottom: 16px; }
+    .badge { background: #0ea5e922; color: var(--accent); padding: 4px 10px; border-radius: 999px; font-size: 13px; }
+    .card { background: var(--card); border: 1px solid #334155; border-radius: 12px; padding: 20px; margin-bottom: 16px; }
+    #chat { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; margin-bottom: 16px; }
+    .msg { max-width: 80%; padding: 12px 16px; border-radius: 12px; line-height: 1.5; white-space: pre-wrap; }
+    .msg.assistant { align-self: flex-start; background: #1e293b; border: 1px solid #334155; }
+    .msg.candidate { align-self: flex-end; background: #0369a1; }
+    .composer { display: flex; gap: 10px; }
+    textarea { flex: 1; background: #0b1220; color: var(--text); border: 1px solid #334155; border-radius: 10px; padding: 12px; font-size: 15px; resize: vertical; min-height: 68px; }
+    button { background: var(--accent); color: #0f172a; border: none; border-radius: 10px; padding: 10px 18px; font-weight: 600; cursor: pointer; }
+    button.secondary { background: #334155; color: var(--text); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .muted { color: var(--muted); font-size: 14px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h2 style="margin:0;">AI Forward Deployed Engineer Interview</h2>
+        <div id="candMeta" class="muted">Loading session...</div>
+      </div>
+      <div style="display:flex; gap:8px; align-items:center;">
+        <span id="statusBadge" class="badge">INIT</span>
+        <button id="finishBtn" class="secondary" style="display:none;" onclick="finishInterview()">End & Submit</button>
+      </div>
+    </header>
+
+    <div id="consentCard" class="card" style="display:none;">
+      <h3 style="margin-top:0;">Before We Begin</h3>
+      <p class="muted">
+        This conversational technical screen is conducted by an AI Interviewer grounded in your resume and project experience.
+        Responses and transcripts are reviewed by our engineering hiring team. Expected duration: 35–45 minutes.
+      </p>
+      <label style="display:flex; gap:8px; align-items:center; margin-bottom:14px;">
+        <input type="checkbox" id="consentCheck" />
+        <span>I understand and consent to proceed with the AI-assisted technical interview.</span>
+      </label>
+      <button id="startBtn" onclick="startInterview()">Start Interview</button>
+    </div>
+
+    <div id="chat"></div>
+
+    <div id="composerBar" class="composer" style="display:none;">
+      <textarea id="inputBox" placeholder="Share concrete architecture details, trade-offs, and what you personally owned..."></textarea>
+      <button id="sendBtn" onclick="sendTurn()">Send</button>
+    </div>
+  </div>
+
+  <script>
+    const sessionId = "{{ session_id }}";
+    const token = new URLSearchParams(window.location.search).get("token") || "";
+    let isStarting = false;
+    let lastPromptAt = Date.now();
+    let pasteChars = 0;
+    let pasteEvents = 0;
+    let tabBlurs = 0;
+
+    window.addEventListener("blur", () => { tabBlurs += 1; });
+
+    function authHeaders() {
+      return { "Authorization": `Bearer ${token}`, "Content-Type": "application/json" };
+    }
+
+    function appendMessage(speaker, text) {
+      const chat = document.getElementById("chat");
+      const div = document.createElement("div");
+      div.className = `msg ${speaker}`;
+      div.textContent = text;
+      chat.appendChild(div);
+      chat.scrollTop = chat.scrollHeight;
+      return div;
+    }
+
+    async function loadSession() {
+      const resp = await fetch(`/api/v1/candidate/session/${sessionId}`, { headers: authHeaders() });
+      if (!resp.ok) {
+        document.getElementById("candMeta").textContent = "Invalid or expired interview link.";
+        return;
+      }
+      const data = await resp.json();
+      document.getElementById("candMeta").textContent = `${data.candidate_name} · ${data.role_applied}`;
+      document.getElementById("statusBadge").textContent = data.status;
+
+      const chat = document.getElementById("chat");
+      chat.innerHTML = "";
+      data.turns.forEach(t => appendMessage(t.speaker, t.message_text));
+
+      if (!data.consent_accepted) {
+        document.getElementById("consentCard").style.display = "block";
+      } else if (!["COMPLETED", "TIMED_OUT", "SCORED"].includes(data.status)) {
+        document.getElementById("composerBar").style.display = "flex";
+        document.getElementById("finishBtn").style.display = "inline-block";
+      }
+    }
+
+    async function startInterview() {
+      if (isStarting) return;
+      if (!document.getElementById("consentCheck").checked) {
+        alert("Please accept the consent notice to start.");
+        return;
+      }
+      isStarting = true;
+      const startBtn = document.getElementById("startBtn");
+      startBtn.disabled = true;
+      startBtn.textContent = "Preparing your interview...";
+      try {
+        const resp = await fetch(`/api/v1/candidate/session/${sessionId}/start`, {
+          method: "POST",
+          headers: authHeaders(),
+        });
+        if (!resp.ok) {
+          alert("Failed to start interview.");
+          startBtn.disabled = false;
+          startBtn.textContent = "Start Interview";
+          isStarting = false;
+          return;
+        }
+        const data = await resp.json();
+        document.getElementById("consentCard").style.display = "none";
+        document.getElementById("composerBar").style.display = "flex";
+        document.getElementById("finishBtn").style.display = "inline-block";
+        document.getElementById("statusBadge").textContent = data.status;
+        if (document.getElementById("chat").children.length === 0) {
+          appendMessage("assistant", data.greeting);
+        }
+        lastPromptAt = Date.now();
+      } catch (err) {
+        startBtn.disabled = false;
+        startBtn.textContent = "Start Interview";
+        isStarting = false;
+      }
+    }
+
+    async function sendTurn() {
+      const box = document.getElementById("inputBox");
+      const msg = box.value.trim();
+      if (!msg) return;
+      box.value = "";
+      document.getElementById("sendBtn").disabled = true;
+
+      appendMessage("candidate", msg);
+      const assistantBubble = appendMessage("assistant", "");
+
+      const telemetry = {
+        response_latency_ms: Date.now() - lastPromptAt,
+        paste_char_count: pasteChars,
+        paste_events_count: pasteEvents,
+        tab_blur_count: tabBlurs,
+      };
+      pasteChars = 0; pasteEvents = 0; tabBlurs = 0;
+
+      const resp = await fetch(`/api/v1/candidate/session/${sessionId}/turns`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ message: msg, telemetry }),
+      });
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const events = buffer.split("\n\n");
+        buffer = events.pop() || "";
+        for (const ev of events) {
+          const lines = ev.split("\n");
+          const evType = (lines.find(l => l.startsWith("event:")) || "").replace("event:", "").trim();
+          const dataLine = (lines.find(l => l.startsWith("data:")) || "").replace("data:", "").trim();
+          if (!dataLine) continue;
+          const payload = JSON.parse(dataLine);
+          if (evType === "token") {
+            assistantBubble.textContent += payload.text;
+          } else if (evType === "done") {
+            document.getElementById("statusBadge").textContent = payload.status;
+            if (payload.completed) {
+              document.getElementById("composerBar").style.display = "none";
+              document.getElementById("finishBtn").style.display = "none";
+            }
+          } else if (evType === "error") {
+            assistantBubble.textContent = `Error: ${payload.detail}`;
+          }
+        }
+      }
+      document.getElementById("sendBtn").disabled = false;
+      lastPromptAt = Date.now();
+    }
+
+    async function finishInterview() {
+      document.getElementById("finishBtn").disabled = true;
+      const resp = await fetch(`/api/v1/candidate/session/${sessionId}/finish`, {
+        method: "POST",
+        headers: authHeaders(),
+      });
+      if (resp.ok) {
+        document.getElementById("statusBadge").textContent = "SCORED";
+        document.getElementById("composerBar").style.display = "none";
+        appendMessage("assistant", "Thank you! Your interview has been submitted for hiring manager review.");
+      }
+    }
+
+    document.addEventListener("DOMContentLoaded", () => {
+      const box = document.getElementById("inputBox");
+      box.addEventListener("paste", (e) => {
+        const pasted = (e.clipboardData || window.clipboardData).getData("text") || "";
+        pasteChars += pasted.length;
+        pasteEvents += 1;
+      });
+      loadSession();
+    });
+  </script>
+</body>
+</html>

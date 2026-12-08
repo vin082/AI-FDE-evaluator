@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+*.db
+.env
+local_artifacts/
+.git/
+tests/
+evals/
+infra/
+*.md

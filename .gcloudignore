@@ -1,0 +1,11 @@
+.venv/
+.git/
+.pytest_cache/
+__pycache__/
+*.pyc
+*.db
+.env
+local_artifacts/
+infra/
+*.md
+!deploy/cloudbuild.path-a.yaml

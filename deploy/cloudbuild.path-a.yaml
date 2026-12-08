@@ -1,0 +1,55 @@
+# Path A Cloud Build Pipeline: Test -> 7-Scenario Eval Gate -> Artifact Registry -> Cloud Run
+substitutions:
+  _REGION: us-central1
+  _AR_REPO: fde-assistant
+  _SERVICE: fde-interview-assistant
+  _TAG: v3
+
+steps:
+  - name: "python:3.12-slim"
+    id: "unit-tests-and-redteam-evals"
+    entrypoint: "bash"
+    args:
+      - "-c"
+      - |
+        pip install -r requirements.txt
+        pytest -q
+        python evals/run_evals.py
+
+  - name: "gcr.io/cloud-builders/docker"
+    id: "build-web-bff"
+    args:
+      - "build"
+      - "--build-arg"
+      - "SERVICE_APP=services.web_bff.app:app"
+      - "-t"
+      - "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/web-bff:${_TAG}"
+      - "."
+
+  - name: "gcr.io/cloud-builders/docker"
+    id: "push-web-bff"
+    args:
+      - "push"
+      - "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/web-bff:${_TAG}"
+
+  - name: "gcr.io/google.com/cloudsdktool/cloud-sdk"
+    id: "deploy-cloud-run"
+    entrypoint: "bash"
+    args:
+      - "-c"
+      - |
+        set -e
+        gcloud run deploy "${_SERVICE}" \
+          --image="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/web-bff:${_TAG}" \
+          --region="${_REGION}" \
+          --service-account="sa-fde-interview@${PROJECT_ID}.iam.gserviceaccount.com" \
+          --min-instances=0 \
+          --max-instances=1 \
+          --memory=1Gi \
+          --cpu=1 \
+          --timeout=300 \
+          --set-secrets="JWT_SECRET=fde-candidate-jwt-key:latest,ADMIN_ACCESS_TOKEN=fde-admin-access-token:latest,ATS_WEBHOOK_HMAC_SECRET=fde-ats-webhook-hmac:latest" \
+          --set-env-vars="PROJECT_ID=${PROJECT_ID},LOCATION=global,GCS_BUCKET_NAME=fde-interview-artifacts-${PROJECT_ID},DATABASE_URL=sqlite:////tmp/fde_interview.db,LOCAL_ARTIFACT_DIR=/tmp/local_artifacts,USE_MOCK_LLM=false,GUARDRAIL_PROVIDER=model_armor,MODEL_ARMOR_LOCATION=us,MODEL_ARMOR_TEMPLATE_ID=fde-interview-guardrail,ADMIN_BYPASS_DEV_AUTH=false,PII_RETENTION_DAYS=90"
+
+images:
+  - "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/web-bff:${_TAG}"
